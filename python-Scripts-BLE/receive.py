@@ -1,7 +1,7 @@
 from bleak import BleakClient
 import asyncio
 
-address = "F4:65:0B:49:8F:66"  # Helmet01
+address = "F4:65:0B:49:8F:66"  # Smart Helmet Device01
 UUID = "00005678-0000-1000-8000-00805f9b34fb"  # Full UUID for characteristic with notify property
 
 def callback(sender, data):
