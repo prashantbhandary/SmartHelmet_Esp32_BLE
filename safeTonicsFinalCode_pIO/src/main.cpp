@@ -5,7 +5,6 @@
 #include <BLE2902.h>
 #include <Wire.h>
 #include <SPI.h>
-#include <MPU9250_asukiaaa.h>
 #include <Adafruit_MLX90614.h>
 #include "MAX30105.h"
 #include "heartRate.h"
@@ -13,6 +12,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
+#include <Adafruit_MPU6050.h>
+#include <Adafruit_Sensor.h>
+
 
 // BLE Components
 BLECharacteristic *sensorChar;
@@ -35,7 +37,9 @@ class MyServerCallbacks: public BLEServerCallbacks {
 };
 
 // Sensor Objects
-MPU9250_asukiaaa mySensor;
+// MPU9250_asukiaaa mySensor;
+Adafruit_MPU6050 mySensor;
+
 Adafruit_MLX90614 mlx = Adafruit_MLX90614();
 MAX30105 particleSensor;
 
@@ -401,10 +405,11 @@ void mpuTask(void *parameter) {
       mpuConnected = isMPUConnected();
       
       if (mpuConnected) {
-        mySensor.accelUpdate();
-        ax = mySensor.accelX();
-        ay = mySensor.accelY();
-        az = mySensor.accelZ();
+        sensors_event_t a, g, temp;
+        mySensor.getEvent(&a, &g, &temp);
+        ax = a.acceleration.x;
+        ay = a.acceleration.y;
+        az = a.acceleration.z;
       }
       xSemaphoreGive(i2cMutex);
     }
@@ -719,11 +724,15 @@ void initializeSensors() {
   particleSensor.setPulseAmplitudeGreen(0);
   // Serial.println("MAX30105 initialized successfully!");
   
-  // Initialize MPU9250
-  mySensor.beginAccel();
-  mySensor.beginGyro();
-  mySensor.beginMag();
-  Serial.println("MPU9250 initialized successfully!");
+  // Initialize MPU6050
+  if (!mySensor.begin()) {
+    Serial.println("Failed to find MPU6050 chip");
+  } else {
+    Serial.println("MPU6050 initialized successfully!");
+    mySensor.setAccelerometerRange(MPU6050_RANGE_8_G);
+    mySensor.setGyroRange(MPU6050_RANGE_500_DEG);
+    mySensor.setFilterBandwidth(MPU6050_BAND_21_HZ);
+  }
   
   Serial.println("All sensors initialization completed!");
 }
