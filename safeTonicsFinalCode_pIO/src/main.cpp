@@ -685,7 +685,6 @@ bool isMPUConnected() {
   Wire.beginTransmission(MPU_ADDR);
   return (Wire.endTransmission() == 0);
 }
-
 void initializeSensors() {
   // Initialize I2C with slower speed for MLX90614 compatibility
   Wire.begin(21, 22); // SDA, SCL for ESP32
