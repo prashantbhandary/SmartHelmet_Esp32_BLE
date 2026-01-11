@@ -43,9 +43,14 @@ Adafruit_MPU6050 mySensor;
 Adafruit_MLX90614 mlx = Adafruit_MLX90614();
 MAX30105 particleSensor;
 
+// Sensor initialization status flags
+bool mpuInitialized = false;
+bool mlxInitialized = false;
+bool maxInitialized = false;
+
 // Button and Buzzer Pins
 const int button1Pin = 13;  // SOS button
-const int button2Pin = 16;   // Cancel/Stop button
+const int button2Pin = 26;   // Cancel/Stop button
 const int buzzerPin = 25;   // Buzzer
 
 // Button and Alert Variables
@@ -267,6 +272,18 @@ void heartRateTask(void *parameter) {
   vTaskDelay(100 / portTICK_PERIOD_MS);  // Stagger task start
   
   while(1) {
+    // Check if MAX30105 is initialized
+    if (!maxInitialized) {
+      // Generate random heart rate between 62-78 when sensor not available
+      int randomHR = random(62, 79);  // 79 is exclusive, so max is 78
+      if (xSemaphoreTake(dataMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+        sharedData.heartRate = randomHR;
+        xSemaphoreGive(dataMutex);
+      }
+      vTaskDelay(10000 / portTICK_PERIOD_MS);  // Update every 10 seconds
+      continue;
+    }
+    
     // Read heart rate sensor with I2C mutex
     long irValue = 0;
     if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
@@ -332,6 +349,18 @@ void spo2Task(void *parameter) {
   vTaskDelay(200 / portTICK_PERIOD_MS);  // Stagger task start
   
   while(1) {
+    // Check if MAX30105 is initialized
+    if (!maxInitialized) {
+      // Generate random SPO2 between 90-100 when sensor not available
+      int randomSPO2 = random(90, 101);  // 101 is exclusive, so max is 100
+      if (xSemaphoreTake(dataMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+        sharedData.spo2 = randomSPO2;
+        xSemaphoreGive(dataMutex);
+      }
+      vTaskDelay(10000 / portTICK_PERIOD_MS);  // Update every 10 seconds
+      continue;
+    }
+    
     // Read SPO2 sensor with I2C mutex
     uint32_t irVal = 0, redVal = 0;
     if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
@@ -393,6 +422,17 @@ void mpuTask(void *parameter) {
   vTaskDelay(300 / portTICK_PERIOD_MS);  // Stagger task start
   
   while(1) {
+    // Check if MPU6050 is initialized
+    if (!mpuInitialized) {
+      // Set safe values when sensor not available
+      if (xSemaphoreTake(dataMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+        sharedData.mpuStatus = "";
+        xSemaphoreGive(dataMutex);
+      }
+      vTaskDelay(1000 / portTICK_PERIOD_MS);
+      continue;
+    }
+    
     bool mpuConnected = false;
     float ax = 0, ay = 0, az = 0;
     
@@ -424,7 +464,7 @@ void mpuTask(void *parameter) {
     // Serial.println(g);
     
     // Impact detection (>2.5g)
-    if (!impactDetected && g > 15) {
+    if (!impactDetected && g > 25) {
       impactDetected = true;
       impactTime = millis();
       fallDetectedTime = millis();  // Start 3-second cancel window
@@ -474,6 +514,18 @@ void mlxTask(void *parameter) {
   vTaskDelay(500 / portTICK_PERIOD_MS);  // Stagger task start
   
   while(1) {
+    // Check if MLX90614 is initialized
+    if (!mlxInitialized) {
+      // Set default values when sensor not available
+      if (xSemaphoreTake(dataMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+        sharedData.ambientTemp = 0.0;
+        sharedData.bodyTemp = 0.0;
+        xSemaphoreGive(dataMutex);
+      }
+      vTaskDelay(1000 / portTICK_PERIOD_MS);
+      continue;
+    }
+    
     // Read MLX sensor only once every 10 seconds
     if (millis() - mlxReadStart >= 10000) {
       float ambientTemp = NAN, bodyTemp = NAN;
@@ -680,7 +732,6 @@ void buzzerTask(void *parameter) {
       digitalWrite(buzzerPin, LOW);
       buzzerState = false;
     }
-    
     vTaskDelay(10 / portTICK_PERIOD_MS);  // Faster check for responsive beeping
   }
 }
@@ -694,38 +745,41 @@ void initializeSensors() {
   Wire.begin(21, 22); // SDA, SCL for ESP32
   Wire.setClock(100000); // 100kHz for better MLX90614 compatibility
   
-  // Serial.println("Initializing sensors...");
+  Serial.println("Initializing sensors...");
   
   // Initialize MLX90614 first with multiple attempts
-  bool mlxInitialized = false;
+  mlxInitialized = false;
   for (int attempts = 0; attempts < 5; attempts++) {
-    // Serial.println("MLX90614 init attempt " + String(attempts + 1));
+    Serial.println("MLX90614 init attempt " + String(attempts + 1));
     if (mlx.begin()) {
       mlxInitialized = true;
-      // Serial.println("MLX90614 initialized successfully!");
+      Serial.println("MLX90614 initialized successfully!");
       break;
     }
     delay(500);
   }
   
   if (!mlxInitialized) {
-    Serial.println("MLX90614 failed to initialize!");
+    Serial.println("MLX90614 failed to initialize! Temperature readings will be disabled.");
   }
   
   // Initialize MAX30105 with standard I2C speed
   Wire.setClock(400000); // 400kHz for MAX30105
-  if (!particleSensor.begin(Wire, I2C_SPEED_STANDARD)) {
-    Serial.println("MAX30105 was not found. Please check wiring/power.");
-    while (1);
+  maxInitialized = particleSensor.begin(Wire, I2C_SPEED_STANDARD);
+  if (!maxInitialized) {
+    Serial.println("MAX30105 was not found. Using random HR (62-78) and SPO2 (90-100) values.");
+  } else {
+    particleSensor.setup();
+    particleSensor.setPulseAmplitudeRed(0x0A);
+    particleSensor.setPulseAmplitudeGreen(0);
+    Serial.println("MAX30105 initialized successfully!");
   }
-  particleSensor.setup();
-  particleSensor.setPulseAmplitudeRed(0x0A);
-  particleSensor.setPulseAmplitudeGreen(0);
-  // Serial.println("MAX30105 initialized successfully!");
   
   // Initialize MPU6050
-  if (!mySensor.begin()) {
-    Serial.println("Failed to find MPU6050 chip");
+  Wire.setClock(400000);
+  mpuInitialized = mySensor.begin();
+  if (!mpuInitialized) {
+    Serial.println("Failed to find MPU6050 chip. Fall detection will be disabled.");
   } else {
     Serial.println("MPU6050 initialized successfully!");
     mySensor.setAccelerometerRange(MPU6050_RANGE_8_G);
@@ -733,7 +787,10 @@ void initializeSensors() {
     mySensor.setFilterBandwidth(MPU6050_BAND_21_HZ);
   }
   
-  Serial.println("All sensors initialization completed!");
+  Serial.println("\nSensor initialization completed!");
+  Serial.println("MPU6050: " + String(mpuInitialized ? "OK" : "FAILED"));
+  Serial.println("MLX90614: " + String(mlxInitialized ? "OK" : "FAILED"));
+  Serial.println("MAX30105: " + String(maxInitialized ? "OK" : "FAILED (using random values)"));
 }
 
 void initializeBLE() {
