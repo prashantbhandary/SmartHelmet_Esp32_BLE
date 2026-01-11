@@ -44,9 +44,9 @@ Adafruit_MLX90614 mlx = Adafruit_MLX90614();
 MAX30105 particleSensor;
 
 // Button and Buzzer Pins
-const int button1Pin = 23;  // SOS button
-const int button2Pin = 4;   // Cancel/Stop button
-const int buzzerPin = 13;   // Buzzer
+const int button1Pin = 13;  // SOS button
+const int button2Pin = 16;   // Cancel/Stop button
+const int buzzerPin = 25;   // Buzzer
 
 // Button and Alert Variables
 bool sosButtonPressed = false;
@@ -70,9 +70,6 @@ struct SensorData {
   bool dataReady;
   unsigned long lastUpdate;
 };
-
-
-
 // Global variables with mutex protection
 SensorData sharedData = {75, 98, 25.0, 36.5, "", "", true, 0};
 SemaphoreHandle_t dataMutex;
@@ -311,15 +308,15 @@ void heartRateTask(void *parameter) {
       }
     }
     
-    // Only update shared data every 60 seconds with average
-    if (millis() - hrMinuteStart >= 60000) {
+    // Only update shared data every 10 seconds with average
+    if (millis() - hrMinuteStart >= 10000) {
       if (hrCount > 0) {
         int avgHR = hrSum / hrCount;
         if (xSemaphoreTake(dataMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
           sharedData.heartRate = avgHR;
           xSemaphoreGive(dataMutex);
         }
-        // Serial.println("HR 60-sec average: " + String(avgHR) + " BPM");
+        // Serial.println("HR 10-sec average: " + String(avgHR) + " BPM");
       }
       hrMinuteStart = millis();
       hrSum = 0;
@@ -373,15 +370,15 @@ void spo2Task(void *parameter) {
       }
     }
     
-    // Only update shared data every 60 seconds with average
-    if (millis() - spo2MinuteStart >= 60000) {
+    // Only update shared data every 10 seconds with average
+    if (millis() - spo2MinuteStart >= 10000) {
       if (spo2Count > 0) {
         int avgSPO2 = spo2Sum / spo2Count;
         if (xSemaphoreTake(dataMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
           sharedData.spo2 = avgSPO2;
           xSemaphoreGive(dataMutex);
         }
-        // Serial.println("SPO2 60-sec average: " + String(avgSPO2) + "%");
+        // Serial.println("SPO2 10-sec average: " + String(avgSPO2) + "%");
       }
       spo2Sum = 0;
       spo2Count = 0;
@@ -423,9 +420,11 @@ void mpuTask(void *parameter) {
     float g = sqrt(ax*ax + ay*ay + az*az);
     
     String impactMsg = "";
+    // Serial.print("MPU G-Force: ");
+    // Serial.println(g);
     
     // Impact detection (>2.5g)
-    if (!impactDetected && g > 2.5) {
+    if (!impactDetected && g > 15) {
       impactDetected = true;
       impactTime = millis();
       fallDetectedTime = millis();  // Start 3-second cancel window
@@ -471,12 +470,12 @@ void mpuTask(void *parameter) {
 }
 
 void mlxTask(void *parameter) {
-  unsigned long mlxReadStart = millis();  // Timer for 60-second MLX reading
+  unsigned long mlxReadStart = millis();  // Timer for 10-second MLX reading
   vTaskDelay(500 / portTICK_PERIOD_MS);  // Stagger task start
   
   while(1) {
-    // Read MLX sensor only once every 60 seconds
-    if (millis() - mlxReadStart >= 60000) {
+    // Read MLX sensor only once every 10 seconds
+    if (millis() - mlxReadStart >= 10000) {
       float ambientTemp = NAN, bodyTemp = NAN;
       if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
         Wire.setClock(100000);
@@ -495,13 +494,13 @@ void mlxTask(void *parameter) {
           sharedData.lastUpdate = millis();
           xSemaphoreGive(dataMutex);
         }
-        // Serial.println("MLX Temp 60-sec reading - Ambient: " + String(ambientTemp,1) + "C, Body: " + String(bodyTemp,1) + "C");
+        // Serial.println("MLX Temp 10-sec reading - Ambient: " + String(ambientTemp,1) + "C, Body: " + String(bodyTemp,1) + "C");
       }
       
-      mlxReadStart = millis();  // Reset 60-second timer
+      mlxReadStart = millis();  // Reset 10-second timer
     }
     
-    vTaskDelay(1000 / portTICK_PERIOD_MS);  // Check every second but only read every 60 seconds
+    vTaskDelay(1000 / portTICK_PERIOD_MS);  // Check every second but only read every 10 seconds
   }
 }
 
@@ -526,7 +525,7 @@ void bleTask(void *parameter) {
     bool shouldTransmit = false;
     
     // Check for transmission triggers
-    bool isRegularTransmission = (millis() - bleTransmitStart >= 60000);
+    bool isRegularTransmission = (millis() - bleTransmitStart >= 10000);
     bool isImpactTransmission = impactDetectedForBLE;
     bool isSOSTransmission = sosMessageForBLE;
     
@@ -534,8 +533,8 @@ void bleTask(void *parameter) {
       shouldTransmit = true;
       
       if (isRegularTransmission) {
-        bleTransmitStart = millis();  // Reset 60-second timer
-        // Serial.println("60-second BLE transmission");
+        bleTransmitStart = millis();  // Reset 10-second timer
+        // Serial.println("10-second BLE transmission");
       }
       
       if (isImpactTransmission) {
@@ -738,7 +737,7 @@ void initializeSensors() {
 }
 
 void initializeBLE() {
-  BLEDevice::init("SafeTonics-Helmet01");
+  BLEDevice::init("Vital-guard");
   pServer = BLEDevice::createServer();
   pServer->setCallbacks(new MyServerCallbacks());
   
