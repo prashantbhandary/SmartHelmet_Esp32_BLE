@@ -6,9 +6,7 @@
 #include <Wire.h>
 #include <SPI.h>
 #include <Adafruit_MLX90614.h>
-#include "MAX30105.h"
-#include "heartRate.h"
-#include "spo2_algorithm.h"
+#include "MAX30100_PulseOximeter.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -41,7 +39,7 @@ class MyServerCallbacks: public BLEServerCallbacks {
 Adafruit_MPU6050 mySensor;
 
 Adafruit_MLX90614 mlx = Adafruit_MLX90614();
-MAX30105 particleSensor;
+PulseOximeter pox;
 
 // Sensor initialization status flags
 bool mpuInitialized = false;
@@ -117,31 +115,21 @@ void stopBuzzerAlert() {
 bool impactDetected = false;
 unsigned long impactTime = 0;
 
-// Heart Rate variables
-const byte RATE_SIZE = 4;
-byte rates[RATE_SIZE];
-byte rateSpot = 0;
-long lastBeat = 0;
-float beatsPerMinute;
-int beatAvg;
+// MAX30100 variables
+unsigned long lastUpdate = 0;
+const unsigned long REPORTING_PERIOD_MS = 1000;
 unsigned long hrMinuteStart = 0;
 float hrSum = 0;
 int hrCount = 0;
-const long FINGER_THRESHOLD = 30000;
-
-// SPO2 variables
-#define SPO2_BUFFER_SIZE 100
-#define SPO2_FINGER_THRESHOLD 50000
-uint32_t irBuffer[SPO2_BUFFER_SIZE];
-uint32_t redBuffer[SPO2_BUFFER_SIZE];
-int32_t spo2Value;
-int8_t validSPO2;
-int32_t heartRateFromSPO2;
-int8_t validHR;
 unsigned long spo2MinuteStart = 0;
-int spo2Sum = 0;
+float spo2Sum = 0;
 int spo2Count = 0;
-byte spo2BufferIdx = 0;
+
+// MAX30100 beat detection callback
+void onBeatDetected() {
+  // Optional: Can add debug output or LED blink here
+  // Serial.println("Beat!");
+}
 
 // Function prototypes
 void heartRateTask(void *parameter);
@@ -210,7 +198,6 @@ void setup() {
     NULL,
     0
   );
-  
   xTaskCreatePinnedToCore(
     mpuTask,
     "MPUTask",
@@ -272,7 +259,7 @@ void heartRateTask(void *parameter) {
   vTaskDelay(100 / portTICK_PERIOD_MS);  // Stagger task start
   
   while(1) {
-    // Check if MAX30105 is initialized
+    // Check if MAX30100 is initialized
     if (!maxInitialized) {
       // Generate random heart rate between 62-78 when sensor not available
       int randomHR = random(62, 79);  // 79 is exclusive, so max is 78
@@ -284,72 +271,61 @@ void heartRateTask(void *parameter) {
       continue;
     }
     
-    // Read heart rate sensor with I2C mutex
-    long irValue = 0;
+    // Update MAX30100 - MUST be called frequently
     if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-      Wire.setClock(400000);
-      irValue = particleSensor.getIR();
+      Wire.setClock(100000);  // MAX30100 uses 100kHz
+      pox.update();
       xSemaphoreGive(i2cMutex);
     }
     
-    bool fingerPresent = (irValue > FINGER_THRESHOLD);
-    
-    if (!fingerPresent) {
-      // Send NaN when finger not detected and reset data
-      if (xSemaphoreTake(dataMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
-        sharedData.heartRate = 0; // Send 0 instead of NaN for integer
-        xSemaphoreGive(dataMutex);
+    // Read heart rate from MAX30100
+    if (millis() - lastUpdate > REPORTING_PERIOD_MS) {
+      float currentHR = 0;
+      if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        currentHR = pox.getHeartRate();
+        xSemaphoreGive(i2cMutex);
       }
-      hrSum = 0;
-      hrCount = 0;
-      lastBeat = millis();
-    } else {
-      if (checkForBeat(irValue) == true) {
-        long delta = millis() - lastBeat;
-        lastBeat = millis();
-        
-        beatsPerMinute = 60 / (delta / 1000.0);
-        
-        if (beatsPerMinute > 20 && beatsPerMinute < 255) {
-          rates[rateSpot++] = (byte)beatsPerMinute;
-          rateSpot %= RATE_SIZE;
-          
-          beatAvg = 0;
-          for (byte x = 0; x < RATE_SIZE; x++)
-            beatAvg += rates[x];
-          beatAvg /= RATE_SIZE;
-          
-          hrSum += beatsPerMinute;
-          hrCount++;
-        }
+      
+      if (currentHR > 0) {
+        hrSum += currentHR;
+        hrCount++;
       }
+      
+      lastUpdate = millis();
     }
     
     // Only update shared data every 10 seconds with average
     if (millis() - hrMinuteStart >= 10000) {
       if (hrCount > 0) {
-        int avgHR = hrSum / hrCount;
+        int avgHR = (int)(hrSum / hrCount);
         if (xSemaphoreTake(dataMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
           sharedData.heartRate = avgHR;
           xSemaphoreGive(dataMutex);
         }
-        // Serial.println("HR 10-sec average: " + String(avgHR) + " BPM");
+        Serial.println("HR 10-sec average: " + String(avgHR) + " BPM");
+      } else {
+        // No valid reading, set to 0
+        if (xSemaphoreTake(dataMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+          sharedData.heartRate = 0;
+          xSemaphoreGive(dataMutex);
+        }
       }
       hrMinuteStart = millis();
       hrSum = 0;
       hrCount = 0;
     }
     
-    vTaskDelay(50 / portTICK_PERIOD_MS);  // Faster with I2C mutex protection
+    vTaskDelay(50 / portTICK_PERIOD_MS);  // Update frequently for pox.update()
   }
 }
 
 void spo2Task(void *parameter) {
   spo2MinuteStart = millis();
+  unsigned long spo2LastUpdate = 0;
   vTaskDelay(200 / portTICK_PERIOD_MS);  // Stagger task start
   
   while(1) {
-    // Check if MAX30105 is initialized
+    // Check if MAX30100 is initialized
     if (!maxInitialized) {
       // Generate random SPO2 between 90-100 when sensor not available
       int randomSPO2 = random(90, 101);  // 101 is exclusive, so max is 100
@@ -361,60 +337,44 @@ void spo2Task(void *parameter) {
       continue;
     }
     
-    // Read SPO2 sensor with I2C mutex
-    uint32_t irVal = 0, redVal = 0;
-    if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-      Wire.setClock(400000);
-      irVal = particleSensor.getIR();
-      redVal = particleSensor.getRed();
-      particleSensor.nextSample();
-      xSemaphoreGive(i2cMutex);
-    }
-    
-    bool fingerPresent = (irVal > SPO2_FINGER_THRESHOLD);
-    
-    if (!fingerPresent) {
-      // Send 0 when finger not detected and reset buffer
-      if (xSemaphoreTake(dataMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
-        sharedData.spo2 = 0; // Send 0 instead of NaN for integer
-        xSemaphoreGive(dataMutex);
+    // MAX30100 update is handled in heartRateTask, just read SpO2 here
+    if (millis() - spo2LastUpdate > REPORTING_PERIOD_MS) {
+      uint8_t currentSpO2 = 0;
+      if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        currentSpO2 = pox.getSpO2();
+        xSemaphoreGive(i2cMutex);
       }
-      spo2BufferIdx = 0;
-    } else {
-      redBuffer[spo2BufferIdx] = redVal;
-      irBuffer[spo2BufferIdx] = irVal;
-      spo2BufferIdx++;
       
-      if (spo2BufferIdx >= SPO2_BUFFER_SIZE) {
-        maxim_heart_rate_and_oxygen_saturation(irBuffer, SPO2_BUFFER_SIZE,
-                                               redBuffer,
-                                               &spo2Value, &validSPO2,
-                                               &heartRateFromSPO2, &validHR);
-        
-        if (validSPO2 && spo2Value > 70 && spo2Value <= 100) {
-          spo2Sum += spo2Value;
-          spo2Count++;
-        }
-        spo2BufferIdx = 0;
+      if (currentSpO2 > 0 && currentSpO2 <= 100) {
+        spo2Sum += currentSpO2;
+        spo2Count++;
       }
+      
+      spo2LastUpdate = millis();
     }
     
     // Only update shared data every 10 seconds with average
     if (millis() - spo2MinuteStart >= 10000) {
       if (spo2Count > 0) {
-        int avgSPO2 = spo2Sum / spo2Count;
+        int avgSPO2 = (int)(spo2Sum / spo2Count);
         if (xSemaphoreTake(dataMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
           sharedData.spo2 = avgSPO2;
           xSemaphoreGive(dataMutex);
         }
-        // Serial.println("SPO2 10-sec average: " + String(avgSPO2) + "%");
+        Serial.println("SPO2 10-sec average: " + String(avgSPO2) + "%");
+      } else {
+        // No valid reading, set to 0
+        if (xSemaphoreTake(dataMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+          sharedData.spo2 = 0;
+          xSemaphoreGive(dataMutex);
+        }
       }
       spo2Sum = 0;
       spo2Count = 0;
       spo2MinuteStart = millis();
     }
     
-    vTaskDelay(50 / portTICK_PERIOD_MS);  // Faster with I2C mutex protection
+    vTaskDelay(50 / portTICK_PERIOD_MS);
   }
 }
 
@@ -741,13 +701,35 @@ bool isMPUConnected() {
   return (Wire.endTransmission() == 0);
 }
 void initializeSensors() {
-  // Initialize I2C with slower speed for MLX90614 compatibility
+  // Initialize I2C 
   Wire.begin(21, 22); // SDA, SCL for ESP32
-  Wire.setClock(100000); // 100kHz for better MLX90614 compatibility
+  Wire.setClock(100000); // 100kHz
   
   Serial.println("Initializing sensors...");
   
-  // Initialize MLX90614 first with multiple attempts
+  // Initialize MAX30100 FIRST (before other sensors)
+  Serial.print("Initializing MAX30100 pulse oximeter..");
+  delay(100); // Small delay for stability
+  
+  maxInitialized = pox.begin();
+  if (!maxInitialized) {
+    Serial.println("FAILED");
+    Serial.println("MAX30100 was not found. Please check:");
+    Serial.println("  - I2C connections (SDA=21, SCL=22)");
+    Serial.println("  - Power supply to MAX30100");
+    Serial.println("  - Correct sensor model (MAX30100, not MAX30102/30105)");
+    Serial.println("Using random HR (62-78) and SPO2 (90-100) values.");
+  } else {
+    Serial.println("SUCCESS");
+    // Set LED current for better readings and register beat callback
+    pox.setIRLedCurrent(MAX30100_LED_CURR_7_6MA);
+    pox.setOnBeatDetectedCallback(onBeatDetected);
+    Serial.println("MAX30100 initialized successfully!");
+  }
+  
+  // Initialize MLX90614 after MAX30100
+  // Note: MLX begin() may call Wire.begin(), so re-establish pins after
+  Wire.setClock(100000); // Ensure 100kHz for MLX90614
   mlxInitialized = false;
   for (int attempts = 0; attempts < 5; attempts++) {
     Serial.println("MLX90614 init attempt " + String(attempts + 1));
@@ -763,21 +745,13 @@ void initializeSensors() {
     Serial.println("MLX90614 failed to initialize! Temperature readings will be disabled.");
   }
   
-  // Initialize MAX30105 with standard I2C speed
-  Wire.setClock(400000); // 400kHz for MAX30105
-  maxInitialized = particleSensor.begin(Wire, I2C_SPEED_STANDARD);
-  if (!maxInitialized) {
-    Serial.println("MAX30105 was not found. Using random HR (62-78) and SPO2 (90-100) values.");
-  } else {
-    particleSensor.setup();
-    particleSensor.setPulseAmplitudeRed(0x0A);
-    particleSensor.setPulseAmplitudeGreen(0);
-    Serial.println("MAX30105 initialized successfully!");
-  }
+  // Re-establish I2C pins in case MLX90614 reset them
+  Wire.begin(21, 22);
   
-  // Initialize MPU6050
   Wire.setClock(400000);
-  mpuInitialized = mySensor.begin();
+  
+  // Initialize MPU6050 - pass Wire object to prevent it from resetting I2C
+  mpuInitialized = mySensor.begin(0x68, &Wire);
   if (!mpuInitialized) {
     Serial.println("Failed to find MPU6050 chip. Fall detection will be disabled.");
   } else {
@@ -787,10 +761,14 @@ void initializeSensors() {
     mySensor.setFilterBandwidth(MPU6050_BAND_21_HZ);
   }
   
+  // Final re-establishment of I2C for runtime
+  Wire.begin(21, 22);
+  Wire.setClock(100000); // Set back to 100kHz for MAX30100 compatibility
+  
   Serial.println("\nSensor initialization completed!");
   Serial.println("MPU6050: " + String(mpuInitialized ? "OK" : "FAILED"));
   Serial.println("MLX90614: " + String(mlxInitialized ? "OK" : "FAILED"));
-  Serial.println("MAX30105: " + String(maxInitialized ? "OK" : "FAILED (using random values)"));
+  Serial.println("MAX30100: " + String(maxInitialized ? "OK" : "FAILED (using random values)"));
 }
 
 void initializeBLE() {
