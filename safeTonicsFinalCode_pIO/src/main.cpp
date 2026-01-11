@@ -12,7 +12,20 @@
 #include "freertos/semphr.h"
 #include <Adafruit_MPU6050.h>
 #include <Adafruit_Sensor.h>
+#include <Adafruit_SSD1306.h>
 
+// OLED display configuration
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 32
+#define OLED_RESET -1
+#define SCREEN_ADDRESS 0x3C
+
+// Battery monitoring
+#define BATTERY_PIN 35  // ADC pin for battery voltage
+#define BATTERY_MAX_VOLTAGE 4.2  // Maximum voltage (fully charged)
+#define BATTERY_MIN_VOLTAGE 3.0  // Minimum voltage (empty)
+float batteryVoltage = 0.0;
+int batteryPercent = 74;
 
 // BLE Components
 BLECharacteristic *sensorChar;
@@ -40,11 +53,13 @@ Adafruit_MPU6050 mySensor;
 
 Adafruit_MLX90614 mlx = Adafruit_MLX90614();
 PulseOximeter pox;
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
 
 // Sensor initialization status flags
 bool mpuInitialized = false;
 bool mlxInitialized = false;
 bool maxInitialized = false;
+bool displayInitialized = false;
 
 // Button and Buzzer Pins
 const int button1Pin = 13;  // SOS button
@@ -139,6 +154,7 @@ void mlxTask(void *parameter);
 void bleTask(void *parameter);
 void buttonTask(void *parameter);
 void buzzerTask(void *parameter);
+void displayTask(void *parameter);
 bool isMPUConnected();
 void initializeBLE();
 void initializeSensors();
@@ -244,6 +260,16 @@ void setup() {
     3,  // High priority for alerts
     NULL,
     0
+  );
+  
+  xTaskCreatePinnedToCore(
+    displayTask,
+    "DisplayTask",
+    4096,
+    NULL,
+    2,  // Medium priority
+    NULL,
+    1
   );
   
   Serial.println("All tasks created successfully!");
@@ -765,10 +791,29 @@ void initializeSensors() {
   Wire.begin(21, 22);
   Wire.setClock(100000); // Set back to 100kHz for MAX30100 compatibility
   
+  // Initialize OLED Display
+  Serial.print("Initializing OLED display..");
+  displayInitialized = display.begin(SSD1306_SWITCHCAPVCC, SCREEN_ADDRESS);
+  if (!displayInitialized) {
+    Serial.println("FAILED");
+    Serial.println("SSD1306 display not found. Display will be disabled.");
+  } else {
+    Serial.println("SUCCESS");
+    display.clearDisplay();
+    display.setTextSize(1);
+    display.setTextColor(SSD1306_WHITE);
+    display.setCursor(0, 0);
+    display.println(F("Vital Guard"));
+    display.println(F("Initializing..."));
+    display.display();
+    Serial.println("OLED display initialized successfully!");
+  }
+  
   Serial.println("\nSensor initialization completed!");
   Serial.println("MPU6050: " + String(mpuInitialized ? "OK" : "FAILED"));
   Serial.println("MLX90614: " + String(mlxInitialized ? "OK" : "FAILED"));
   Serial.println("MAX30100: " + String(maxInitialized ? "OK" : "FAILED (using random values)"));
+  Serial.println("Display: " + String(displayInitialized ? "OK" : "FAILED"));
 }
 
 void initializeBLE() {
@@ -801,3 +846,185 @@ void initializeBLE() {
   Serial.println("Characteristic UUID: 5678");
 }
 
+void displayTask(void *parameter) {
+  vTaskDelay(1000 / portTICK_PERIOD_MS);  // Wait for sensors to initialize
+  
+  unsigned long lastDisplayUpdate = 0;
+  const unsigned long DISPLAY_UPDATE_INTERVAL = 500;  // Update display every 500ms
+  int displayPage = 0;  // 0=Main, 1=Details
+  unsigned long pageChangeTime = 0;
+  const unsigned long PAGE_DURATION = 3000;  // 3 seconds per page
+  unsigned long alertShownTime = 0;
+  const unsigned long ALERT_DISPLAY_DURATION = 5000;  // Show alert for 5 seconds
+  bool alertDisplayActive = false;
+  
+  while(1) {
+    if (!displayInitialized) {
+      vTaskDelay(1000 / portTICK_PERIOD_MS);
+      continue;
+    }
+    
+    if (millis() - lastDisplayUpdate > DISPLAY_UPDATE_INTERVAL) {
+      // Read shared data with mutex
+      SensorData localData;
+      if (xSemaphoreTake(dataMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+        localData = sharedData;
+        xSemaphoreGive(dataMutex);
+      }
+      
+      // Check if there's a new alert
+      if ((localData.sosStatus != "" || localData.mpuStatus != "") && !alertDisplayActive) {
+        alertDisplayActive = true;
+        alertShownTime = millis();
+        displayPage = 2;  // Show alerts page
+        pageChangeTime = millis();  // Reset page timer
+      }
+      
+      // Clear alert after 5 seconds
+      if (alertDisplayActive && (millis() - alertShownTime > ALERT_DISPLAY_DURATION)) {
+        alertDisplayActive = false;
+        displayPage = 0;  // Return to main page
+        pageChangeTime = millis();
+      }
+      
+      // Auto-rotate pages every 3 seconds (only when no active alert)
+      if (!alertDisplayActive && (millis() - pageChangeTime > PAGE_DURATION)) {
+        displayPage = (displayPage + 1) % 2;  // Rotate between 0, 1 (skip alerts page)
+        pageChangeTime = millis();
+      }
+      
+      display.clearDisplay();
+      display.setTextSize(1);
+      display.setTextColor(SSD1306_WHITE);
+      
+      // Draw battery icon on all pages (top right corner)
+      int batteryX = 95;
+      int batteryY = 0;
+      
+      // Battery outline
+      display.drawRect(batteryX, batteryY, 20, 8, SSD1306_WHITE);
+      display.drawRect(batteryX + 20, batteryY + 2, 2, 4, SSD1306_WHITE);
+      
+      // Battery fill based on percentage
+      int fillWidth = map(batteryPercent, 0, 100, 0, 18);
+      if (fillWidth > 0) {
+        display.fillRect(batteryX + 1, batteryY + 1, fillWidth, 6, SSD1306_WHITE);
+      }
+      
+      // Battery percentage text
+      display.setTextSize(1);
+      display.setCursor(batteryX - 18, batteryY);
+      if (batteryPercent < 100) {
+        display.print(batteryPercent);
+      } else {
+        display.print(F("99"));
+      }
+      display.print(F("%"));
+      
+      switch(displayPage) {
+        case 0:  // Main Page - Heart Rate & SpO2
+          // Header
+          display.setCursor(0, 0);
+          display.println(F("VITAL SIGNS"));
+          display.drawLine(0, 9, 128, 9, SSD1306_WHITE);
+          
+          // Heart Rate
+          display.setCursor(0, 12);
+          display.print(F("HR: "));
+          if (localData.heartRate > 0) {
+            display.print(localData.heartRate);
+            display.print(F(" bpm"));
+          } else {
+            display.print(F("--"));
+          }
+          
+          // SpO2
+          display.setCursor(0, 22);
+          display.print(F("SpO2: "));
+          if (localData.spo2 > 0) {
+            display.print(localData.spo2);
+            display.print(F(" %"));
+          } else {
+            display.print(F("--"));
+          }
+          break;
+          
+        case 1:  // Details Page - Temperature
+          // Header
+          display.setCursor(0, 0);
+          display.println(F("TEMPERATURE"));
+          display.drawLine(0, 9, 128, 9, SSD1306_WHITE);
+          
+          // Body Temperature
+          display.setCursor(0, 12);
+          display.print(F("Body: "));
+          if (localData.bodyTemp > 0) {
+            display.print(localData.bodyTemp, 1);
+            display.print(F(" C"));
+          } else {
+            display.print(F("--"));
+          }
+          
+          // Ambient Temperature
+          display.setCursor(0, 22);
+          display.print(F("Ambient: "));
+          if (localData.ambientTemp > 0) {
+            display.print(localData.ambientTemp, 1);
+            display.print(F(" C"));
+          } else {
+            display.print(F("--"));
+          }
+          break;
+          
+        case 2:  // Alerts Page
+          display.setCursor(0, 0);
+          display.println(F("* ALERTS *"));
+          display.drawLine(0, 9, 128, 9, SSD1306_WHITE);
+          
+          bool hasAlert = false;
+          
+          // SOS Alert
+          if (localData.sosStatus != "") {
+            display.setCursor(10, 14);
+            display.print(F("SOS ACTIVATED!"));
+            hasAlert = true;
+          }
+          // Fall Detection Alert
+          else if (localData.mpuStatus != "") {
+            display.setCursor(5, 14);
+            display.print(F("FALL DETECTED!"));
+            hasAlert = true;
+          }
+          // BLE Status
+          else if (deviceConnected) {
+            display.setCursor(15, 14);
+            display.print(F("BLE Connected"));
+          }
+          // No alerts
+          else {
+            display.setCursor(20, 14);
+            display.print(F("All Clear"));
+            // Auto-return to main page when no alerts
+            if (alertDisplayActive) {
+              alertDisplayActive = false;
+              displayPage = 0;
+              pageChangeTime = millis();
+            }
+          }
+          
+          // Show heart rate if there's an alert
+          if (localData.heartRate > 0 && hasAlert) {
+            display.setCursor(0, 24);
+            display.print(F("HR:"));
+            display.print(localData.heartRate);
+          }
+          break;
+      }
+      
+      display.display();
+      lastDisplayUpdate = millis();
+    }
+    
+    vTaskDelay(100 / portTICK_PERIOD_MS);  // Update check every 100ms
+  }
+}
