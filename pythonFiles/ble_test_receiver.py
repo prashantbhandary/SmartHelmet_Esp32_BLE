@@ -4,7 +4,7 @@ from bleak import BleakClient, BleakScanner
 import datetime
 
 # BLE Configuration (matches ESP32 code)
-DEVICE_NAME = "SafeTonics-Helmet01"
+DEVICE_NAME = "Vital-guard"
 SERVICE_UUID = "1234"
 CHARACTERISTIC_UUID = "5678"
 
