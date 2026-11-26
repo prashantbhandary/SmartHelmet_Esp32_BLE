@@ -1,0 +1,37 @@
+cff-version: 1.2.0
+message: "If you use this work, please cite the accompanying report below."
+title: "SmartHelmet_Esp32_BLE"
+type: software
+authors:
+  - family-names: "Regmi"
+    given-names: "Aabiskar"
+  - family-names: "Bhandari"
+    given-names: "Prashant"
+    email: "santhprashant@gmail.com"
+  - family-names: "Lamichhane"
+    given-names: "Rajan"
+  - family-names: "Neupane"
+    given-names: "Ritushwar"
+repository-code: "https://github.com/prashantbhandary/SmartHelmet_Esp32_BLE"
+url: "https://www.researchgate.net/publication/418396787"
+doi: "10.13140/RG.2.2.34274.57284"
+date-released: "2025-12-01"
+preferred-citation:
+  type: report
+  title: "Sentinel Helmet: A Low-Cost BLE Smart Safety Helmet for Worker Vital-Sign Monitoring, Impact Detection and Risk Prediction"
+  authors:
+    - family-names: "Regmi"
+      given-names: "Aabiskar"
+    - family-names: "Bhandari"
+      given-names: "Prashant"
+      email: "santhprashant@gmail.com"
+    - family-names: "Lamichhane"
+      given-names: "Rajan"
+    - family-names: "Neupane"
+      given-names: "Ritushwar"
+  institution:
+    name: "IOE Pashchimanchal Campus, Tribhuvan University"
+  year: 2025
+  month: 12
+  url: "https://www.researchgate.net/publication/418396787"
+  doi: "10.13140/RG.2.2.34274.57284"

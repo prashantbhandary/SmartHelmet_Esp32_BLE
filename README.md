@@ -1,6 +1,12 @@
 # SafeTonics Multi-Sensor Helmet System
 
+[![DOI](https://img.shields.io/badge/DOI-10.13140%2FRG.2.2.34274.57284-blue)](https://doi.org/10.13140/RG.2.2.34274.57284)
+
 A comprehensive IoT safety monitoring system built with ESP32 and multiple sensors for real-time health and safety tracking.
+
+## Paper
+This project is described in a technical report:
+**Sentinel Helmet: A Low-Cost BLE Smart Safety Helmet for Worker Vital-Sign Monitoring, Impact Detection and Risk Prediction** — Aabiskar Regmi, **Prashant Bhandari**, Rajan Lamichhane and Ritushwar Neupane, 2025. [Read the paper](https://www.researchgate.net/publication/418396787) · DOI: [10.13140/RG.2.2.34274.57284](https://doi.org/10.13140/RG.2.2.34274.57284)
 
 ## 🔍 Overview
 
